@@ -14,8 +14,8 @@ android {
         applicationId = "com.example.shiftalarm"
         minSdk = 24
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.9.8.6"
+        versionCode = 5
+        versionName = "0.9.9.1"
     }
 
     buildFeatures {
@@ -24,6 +24,7 @@ android {
     }
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -36,6 +37,7 @@ android {
 }
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     implementation(platform("androidx.compose:compose-bom:2024.10.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")

@@ -8,10 +8,10 @@ import com.example.shiftalarm.utils.AlarmScheduler
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == "android.intent.action.QUICKBOOT_POWERON") {
-            Log.d("AlarmSched", "Телефон перезагружен! Восстанавливаем расписание сменных будильников...")
-
-            // Восстановление всех сохраненных будильников
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED ||
+            intent.action == "android.intent.action.QUICKBOOT_POWERON"
+        ) {
+            Log.d("AlarmSched", "Перезагрузка: восстанавливаем расписание")
             AlarmScheduler(context).rescheduleAllAlarms()
         }
     }

@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -13,7 +12,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -22,10 +20,11 @@ import com.example.shiftalarm.data.Alarm
 import com.example.shiftalarm.data.AlarmRepository
 import com.example.shiftalarm.data.ShiftType
 import com.example.shiftalarm.utils.AlarmScheduler
+import com.example.shiftalarm.utils.ShiftCalculator
 import com.example.shiftalarm.viewmodel.AlarmViewModel
-import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.*
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,16 +41,11 @@ fun EditAlarmScreen(
     var hour by remember { mutableStateOf(8) }
     var minute by remember { mutableStateOf(0) }
     var shiftType by remember { mutableStateOf(ShiftType.WORK_DAY) }
-    var shiftCycle by remember { mutableStateOf(2) }
-
-    var selectedDateMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    var blockLength by remember { mutableStateOf(2) }
+    var anchorDate by remember { mutableStateOf(LocalDate.now().plusDays(1)) }
 
     var showTimePicker by remember { mutableStateOf(false) }
-    var showDatePicker by remember { mutableStateOf(false) }
     var dropdownExpanded by remember { mutableStateOf(false) }
-
-    val scope = rememberCoroutineScope()
-    val formatter = remember { SimpleDateFormat("dd.MM.yyyy", Locale.getDefault()) }
 
     LaunchedEffect(alarm) {
         alarm?.let {
@@ -59,14 +53,8 @@ fun EditAlarmScreen(
             hour = it.hour
             minute = it.minute
             shiftType = it.shiftType
-            shiftCycle = it.shiftCycle
-            try {
-                SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).parse(it.startDate ?: "2026-05-20")?.time?.let { millis ->
-                    selectedDateMillis = millis
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
+            blockLength = it.blockLength
+            anchorDate = ShiftCalculator.parseAnchor(it.anchorDate, LocalDate.now().plusDays(1))
         }
     }
 
@@ -84,35 +72,31 @@ fun EditAlarmScreen(
         floatingActionButton = {
             Button(
                 onClick = {
-                    scope.launch {
-                        val dbDateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-                        val formattedDate = dbDateFormat.format(Date(selectedDateMillis))
+                    val isNew = alarmId == -1
+                    val newId = if (isNew) {
+                        (AlarmRepository.alarmsFlow.value.maxOfOrNull { it.id } ?: 0) + 1
+                    } else alarmId
 
-                        val alarmToSave = Alarm(
-                            id = if (alarmId == -1) System.currentTimeMillis().toInt() else alarmId,
-                            hour = hour,
-                            minute = minute,
-                            label = label,
-                            shiftType = shiftType,
-                            shiftCycle = shiftCycle,
-                            isEnabled = true,
-                            startDate = formattedDate
-                        )
+                    val alarmToSave = Alarm(
+                        id = newId,
+                        hour = hour,
+                        minute = minute,
+                        label = label,
+                        shiftType = shiftType,
+                        blockLength = blockLength,
+                        anchorDate = ShiftCalculator.formatAnchor(anchorDate),
+                        isEnabled = alarm?.isEnabled ?: true,
+                        soundId = alarm?.soundId
+                    )
 
-                        val scheduler = AlarmScheduler(context)
-                        scheduler.scheduleAlarm(alarmToSave)
+                    AlarmScheduler(context).scheduleAlarm(alarmToSave)  // проставит nextTriggerDateTime
 
-                        val currentAlarms = AlarmRepository.alarmsFlow.value.toMutableList()
-                        if (alarmId == -1) {
-                            currentAlarms.add(alarmToSave)
-                        } else {
-                            val idx = currentAlarms.indexOfFirst { it.id == alarmId }
-                            if (idx != -1) currentAlarms[idx] = alarmToSave else currentAlarms.add(alarmToSave)
-                        }
+                    val currentList = AlarmRepository.alarmsFlow.value.toMutableList()
+                    val idx = currentList.indexOfFirst { it.id == newId }
+                    if (idx != -1) currentList[idx] = alarmToSave else currentList.add(alarmToSave)
 
-                        AlarmRepository.saveAlarms(context, currentAlarms)
-                        navController.popBackStack()
-                    }
+                    AlarmRepository.saveAlarms(context, currentList)
+                    navController.popBackStack()
                 },
                 modifier = Modifier.padding(16.dp)
             ) {
@@ -153,31 +137,34 @@ fun EditAlarmScreen(
                 }
             }
 
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showDatePicker = true },
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Дата начала графика смен", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = formatter.format(Date(selectedDateMillis)),
-                        fontSize = 16.sp,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Цикл смен", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(2, 3, 4).forEach { len ->
+                        FilterChip(
+                            selected = blockLength == len,
+                            onClick = { blockLength = len },
+                            label = { Text("$len/$len") }
+                        )
+                    }
                 }
             }
 
-            OutlinedTextField(
-                value = if (shiftCycle == 0) "" else shiftCycle.toString(),
-                onValueChange = { shiftCycle = it.toIntOrNull() ?: 0 },
-                label = { Text("Периодичность цикла (дней)") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth()
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Первая смена", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = anchorDate == LocalDate.now(),
+                        onClick = { anchorDate = LocalDate.now() },
+                        label = { Text("Сегодня") }
+                    )
+                    FilterChip(
+                        selected = anchorDate == LocalDate.now().plusDays(1),
+                        onClick = { anchorDate = LocalDate.now().plusDays(1) },
+                        label = { Text("Завтра") }
+                    )
+                }
+            }
 
             Box(modifier = Modifier.fillMaxWidth()) {
                 Card(
@@ -191,7 +178,7 @@ fun EditAlarmScreen(
                         Text("Тип смены", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = when(shiftType) {
+                            text = when (shiftType) {
                                 ShiftType.WORK_DAY -> "Рабочий день"
                                 ShiftType.OFF_DAY -> "Выходной день"
                                 ShiftType.ALL -> "Каждый день"
@@ -221,10 +208,32 @@ fun EditAlarmScreen(
                     )
                 }
             }
+
+            val upcoming = ShiftCalculator.upcoming(
+                anchor = anchorDate,
+                blockLength = blockLength,
+                type = shiftType,
+                hour = hour,
+                minute = minute,
+                count = 8
+            )
+            val dayFormat = remember { DateTimeFormatter.ofPattern("E dd.MM HH:mm", Locale.getDefault()) }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text("Ближайшие срабатывания", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    upcoming.forEach { moment ->
+                        Text(moment.format(dayFormat), fontSize = 14.sp)
+                    }
+                }
+            }
         }
     }
 
-    // Диалог выбора времени
     if (showTimePicker) {
         val timePickerState = rememberTimePickerState(
             initialHour = hour,
@@ -234,49 +243,16 @@ fun EditAlarmScreen(
         AlertDialog(
             onDismissRequest = { showTimePicker = false },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        hour = timePickerState.hour
-                        minute = timePickerState.minute
-                        showTimePicker = false
-                    }
-                ) {
-                    Text("OK")
-                }
+                TextButton(onClick = {
+                    hour = timePickerState.hour
+                    minute = timePickerState.minute
+                    showTimePicker = false
+                }) { Text("OK") }
             },
             dismissButton = {
-                TextButton(onClick = { showTimePicker = false }) {
-                    Text("Отмена")
-                }
+                TextButton(onClick = { showTimePicker = false }) { Text("Отмена") }
             },
             text = { TimePicker(state = timePickerState) }
         )
-    }
-
-    // Диалог выбора даты
-    if (showDatePicker) {
-        val datePickerState = rememberDatePickerState(
-            initialSelectedDateMillis = selectedDateMillis
-        )
-        DatePickerDialog(
-            onDismissRequest = { showDatePicker = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        datePickerState.selectedDateMillis?.let { selectedDateMillis = it }
-                        showDatePicker = false
-                    }
-                ) {
-                    Text("OK")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) {
-                    Text("Отмена")
-                }
-            }
-        ) {
-            DatePicker(state = datePickerState)
-        }
     }
 }

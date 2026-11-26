@@ -2,10 +2,13 @@ package com.example.shiftalarm.data
 
 import android.content.Context
 import android.util.Log
+import com.example.shiftalarm.utils.ShiftCalculator
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.LocalDate
 
 class AlarmStorage(context: Context) {
+
     private val prefs = context.getSharedPreferences("shift_alarm_prefs", Context.MODE_PRIVATE)
 
     fun getAlarms(): List<Alarm> {
@@ -15,17 +18,38 @@ class AlarmStorage(context: Context) {
             val jsonArray = JSONArray(jsonString)
             for (i in 0 until jsonArray.length()) {
                 val obj = jsonArray.getJSONObject(i)
+
+                val rawAnchor = if (obj.has("anchorDate")) {
+                    obj.optString("anchorDate", "")
+                } else {
+                    obj.optString("startDate", "")
+                }
+                val anchor = if (rawAnchor.isBlank() || rawAnchor == LEGACY_DEFAULT_DATE) {
+                    ShiftCalculator.formatAnchor(LocalDate.now())
+                } else {
+                    rawAnchor
+                }
+
+                val shiftType = try {
+                    ShiftType.valueOf(obj.getString("shiftType"))
+                } catch (e: Exception) {
+                    ShiftType.WORK_DAY
+                }
+
+                val rawSound = obj.optString("soundId", "")
+
                 list.add(
                     Alarm(
                         id = obj.getInt("id"),
                         hour = obj.getInt("hour"),
                         minute = obj.getInt("minute"),
                         label = obj.getString("label"),
-                        isEnabled = obj.getBoolean("isEnabled"),
-                        shiftCycle = obj.getInt("shiftCycle"),
-                        startDate = obj.optString("startDate", "2026-05-20"),
-                        shiftType = ShiftType.valueOf(obj.getString("shiftType")),
-                        nextTriggerDateTime = obj.optString("nextTriggerDateTime", "")
+                        shiftType = shiftType,
+                        blockLength = obj.optInt("blockLength", obj.optInt("shiftCycle", 2)).coerceIn(1, 14),
+                        anchorDate = anchor,
+                        isEnabled = obj.optBoolean("isEnabled", true),
+                        nextTriggerDateTime = obj.optString("nextTriggerDateTime", ""),
+                        soundId = if (rawSound.isBlank()) null else rawSound
                     )
                 )
             }
@@ -44,17 +68,16 @@ class AlarmStorage(context: Context) {
                 put("minute", alarm.minute)
                 put("label", alarm.label)
                 put("isEnabled", alarm.isEnabled)
-                put("shiftCycle", alarm.shiftCycle)
-                put("startDate", alarm.startDate)
                 put("shiftType", alarm.shiftType.name)
-                put("nextTriggerDateTime", alarm.nextTriggerDateTime)
+                put("blockLength", alarm.blockLength)
+                put("anchorDate", alarm.anchorDate ?: ShiftCalculator.formatAnchor(LocalDate.now()))
+                put("nextTriggerDateTime", alarm.nextTriggerDateTime ?: "")
+                put("soundId", alarm.soundId ?: "")
             }
             jsonArray.put(obj)
         }
-        // КРИТИЧЕСКОЕ ИСПРАВЛЕНИЕ: Используем commit() вместо apply(),
-        // чтобы данные физически стерлись с диска мгновенно и без задержек потоков!
         prefs.edit().putString("alarms_json", jsonArray.toString()).commit()
-        Log.d("AlarmStorage", "База данных JSON успешно синхронизирована. Записано: ${alarms.size}")
+        Log.d("AlarmStorage", "JSON сохранён, записей: ${alarms.size}")
     }
 
     fun updateAlarm(alarm: Alarm) {
@@ -64,5 +87,10 @@ class AlarmStorage(context: Context) {
             current[index] = alarm
             saveAlarms(current)
         }
+    }
+
+    private companion object {
+        // Хардкод-заглушка прежних версий: это не дата, выбранная пользователем
+        const val LEGACY_DEFAULT_DATE = "2026-05-20"
     }
 }
